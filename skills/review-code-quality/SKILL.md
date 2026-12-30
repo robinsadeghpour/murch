@@ -46,6 +46,8 @@ To stop a mistake from coming back, use the first that works:
 4. a good example nearby,
 5. a written rule, last. Long instructions cost context in every session; a failing check costs nothing.
 
+Show the control failing on the original mistake and passing after the fix. A preference with real exceptions stays guidance.
+
 ## Report
 - **Real bugs**, with the evidence for each.
 - **Delete** (with the commit that explains why it was there), **simplify**, **leave alone**.

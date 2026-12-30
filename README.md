@@ -114,7 +114,7 @@ In January 2026 Andrej Karpathy [wrote down](https://x.com/karpathy/status/20158
 | --- | --- |
 | Models make wrong assumptions on your behalf and run with them | It reads the product before building, and asks only what the project can’t tell it |
 | They don’t present tradeoffs or push back, and are a little sycophantic | Product and engineering calls go to separate agents whose job is to disagree |
-| They bloat abstractions and leave dead code behind | The engineering lead looks for the rule the app already has, and the diff gets reviewed |
+| They bloat abstractions and leave dead code behind | The engineering lead looks for the rule the app already has. The diff is reviewed for duplicates that must change together and code the change replaced |
 | They change code orthogonal to the task as a side effect | Other sessions’ edits and explicit limits are respected. [Told to stay in one file, it did](docs/workflow.md#the-boy-scout-rule) |
 | Their real strength is looping until they meet a specific goal | The goal is what the customer sees, checked in the running product |
 

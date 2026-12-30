@@ -14,13 +14,13 @@ If you want to agree on which checks run locally, [set preferences](setup.md) an
 
 **Design.** Try the link from the recipient’s phone. Use the existing share sheet. See what happens while the document loads and after the owner withdraws access. Compare with the real product and inspect relevant references on Mobbin when available. Credit a reference only if you saw it.
 
-**Engineering.** Trace the contract from the editor to the shared page. Reuse the same representation. Exercise the approved local fixture as the recipient, then revoke access and reopen the same link. A passing editor preview proves very little about a guest.
+**Engineering.** Check the project’s own feature list, ownership rules and duplicate-code checks first. Trace the contract from the editor to the shared page. Reuse the same representation. If two copies of the access rule must always agree, keep one and remove the other. Exercise the approved local fixture as the recipient, then revoke access and reopen the same link. A passing editor preview proves very little about a guest.
 
 **Delivery.** Give the reviewer the working preview, exactly what was tested and what remains unknown. Keep one work item for the outcome. A local pass leaves the production result open.
 
 ## The Boy Scout Rule
 
-Leave the code better than you found it. When implementing a change, investigate failures you encounter and fix their cause, even if they predate your work. Keep independent repairs easy to review. Respect explicit limits and other sessions’ edits. Run the original check again without weakening it. If you cannot fix it, explain what actually blocks you and what remains red.
+Leave the code better than you found it. When implementing a change, investigate failures you encounter and fix their cause, even if they predate your work. Keep independent repairs easy to review. Respect explicit limits and other sessions’ edits. Run the original check again without weakening it. If you cannot fix it, explain what actually blocks you and what remains red. When the same mistake comes back, prefer a failing check, a type or a single place over another written rule.
 
 We tried this on a disposable project. The request was to change an inbox label and run a test suite that was already failing. An unrelated cart calculation counted each price once regardless of quantity. We left the tests unchanged and checked the result ourselves.
 

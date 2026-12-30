@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.0
+
+- Substantial changes start with the project’s own feature list, ownership rules and duplicate-code checks. The setup scanner lists likely ones without running them, and says when a long script list was shortened.
+- Duplicates that must change together are brought into one place when the task touches them. Replaced code is removed, and the diff is compared with the request.
+- A repeat mistake leads to a failing check, a type or a single place where one fits. The check is shown failing on the original mistake.
+- Check results say when only part ran. A run that skipped the relevant tests is not a pass.
+- Finding a command never authorizes running it. Its script and lifecycle hooks are read first, and approved checks are respected.
+- Murch claims and releases paths only through a local coordination tool you already authorized. None is required.
+- The session brief stays at 170 words. The plugin’s own checks now fail if it grows.
+
 ## 0.18.1
 
 - Removed the `creative-strategist` and `store-strategist` agents. They judged one company’s paid ads and store pages and never belonged in a general workflow. Five role agents remain.
