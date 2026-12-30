@@ -55,6 +55,26 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(scan(self.root)["ci_and_review"], [".gitlab-ci.yml"])
         self.assertEqual(scan(self.root)["project_files"], ["pyproject.toml"])
 
+    def test_ownership_and_duplicate_tools_are_found_but_not_run(self):
+        marker = self.root / "ran"
+        names = ["features:list", "owners", "find-duplicates", "unused", "deadline", "homeowners"]
+        self.write("package.json", json.dumps({"scripts": {n: f"touch {marker}" for n in names}}))
+        self.write("docs/CODEOWNERS", "do-not-log")
+        self.write("knip.json", "do-not-log")
+        data = scan(self.root)
+        self.assertEqual(data["candidate_script_names"],
+                         {"package.json": ["features:list", "find-duplicates", "owners", "unused"]})
+        self.assertEqual(data["ci_and_review"], ["docs/CODEOWNERS"])
+        self.assertEqual(data["project_files"], ["knip.json"])
+        self.assertNotIn("do-not-log", json.dumps(data))
+        self.assertFalse(marker.exists())
+
+    def test_a_shortened_script_list_says_so(self):
+        self.write("package.json", json.dumps({"scripts": {f"test:{n}": "true" for n in range(33)}}))
+        data = scan(self.root)
+        self.assertEqual(len(data["candidate_script_names"]["package.json"]), 32)
+        self.assertEqual(data["warnings"], ["Only 32 of 33 matching scripts in package.json are listed."])
+
     def test_invalid_inputs_are_gaps(self):
         self.write("package.json", '{"scripts": []}')
         self.write("apps/web/package.json", "x" * 512001)

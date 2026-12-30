@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Locate likely check definitions without loading the project's code or environment."""
+"""Locate likely check and ownership definitions without loading the project's code or environment."""
 
 import json
 from pathlib import Path
@@ -7,21 +7,25 @@ import re
 
 # These are places to inspect. A file or script name is never proof a check works.
 ROOT_FILES = (
-    "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "docs/testing.md", ".murch/checks.md",
+    "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "ARCHITECTURE.md", "docs/architecture.md", "docs/testing.md", ".murch/checks.md",
     "Makefile", "justfile", "Taskfile.yml", "turbo.json", "pnpm-workspace.yaml",
     "pyproject.toml", "pytest.ini", "tox.ini", "Cargo.toml", "go.mod", "build.gradle",
     "pom.xml", "Gemfile", "composer.json", ".pre-commit-config.yaml", "tsconfig.json",
     "biome.json", "biome.jsonc", "lefthook.yml", "mise.toml", "Package.swift",
+    "knip.json", "knip.jsonc", ".jscpd.json", ".dependency-cruiser.js", ".dependency-cruiser.cjs",
+    ".importlinter",
 )
 CI_FILES = (".gitlab-ci.yml", ".circleci/config.yml", "Jenkinsfile", "azure-pipelines.yml",
-            ".github/CODEOWNERS", "CODEOWNERS", ".coderabbit.yaml")
+            ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS", ".coderabbit.yaml")
 LOCAL_FILES = ("playwright.config.*", "vitest.config.*", "cypress.config.*", "sentry*config.*",
                "instrumentation.*", "instrumentation-client.*", "src/services/tracing.*",
                "otel.config.*", "src/instrumentation.*", "src/tracing.*", "opentelemetry.*")
 LOCKS = {"pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun",
          "bun.lockb": "bun", "package-lock.json": "npm"}
 CHECK = re.compile(r"(?:^|[:_-])(check|verify|type-?check|test|lint|ci|build|review|unit|e2e|"
-                   r"boundaries|validate|coverage|smoke|integration|audit|format|quality)(?:$|[:_-])", re.I)
+                   r"boundaries|validate|coverage|smoke|integration|audit|format|quality|features?|"
+                   r"owners?|ownership|codeowners|duplicates?|duplication|unused|dead|knip|jscpd|"
+                   r"depcruise|architecture)(?:$|[:_-])", re.I)
 
 
 def scan(root):
@@ -78,6 +82,8 @@ def scan(root):
                 and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9:_.-]{0,62}", k)]
         if keys or folder == root:
             scripts[path.relative_to(root).as_posix()] = sorted(keys)[:32]
+        if len(keys) > 32:
+            warnings.append(f"Only 32 of {len(keys)} matching scripts in {path.relative_to(root)} are listed.")
         manager = str(data.get("packageManager", "")).split("@")[0]
         if manager in LOCKS.values():
             managers.add(manager)

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,7 +56,7 @@ class PluginTests(unittest.TestCase):
         self.assertIn(f"{run['duration_ms'] / 1000:.1f} seconds", readme)
 
     def test_public_guide_links_resolve(self):
-        guides = [ROOT / "README.md", *ROOT.glob("docs/*.md")]
+        guides = [ROOT / "README.md", *ROOT.glob("docs/*.md"), *ROOT.glob("skills/*/SKILL.md")]
         for doc in guides:
             links = re.findall(r'\]\(([^)]+)\)|href="([^"]+)"', doc.read_text())
             for image in re.findall(r'(?:srcset|src)="([^"]+)"', doc.read_text()):
@@ -69,6 +70,20 @@ class PluginTests(unittest.TestCase):
                 target = (doc.parent / dest.split("#")[0]).resolve()
                 self.assertIn(ROOT, target.parents)
                 self.assertTrue(target.is_file(), f"{doc.name} points to {dest}")
+
+    def test_session_brief_cannot_outgrow_its_published_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "plugin"
+            shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            check = [sys.executable, str(copy / "scripts/check.py")]
+            self.assertEqual(subprocess.run(check, capture_output=True).returncode, 0)
+            brief = copy / "taste.md"
+            limit = int(re.search(r"\*\*You ask.*?\[(\d+)-word brief\]", (ROOT / "README.md").read_text()).group(1))
+            words = brief.read_text().split()
+            brief.write_text(" ".join((words + ["extra"] * limit)[:limit + 1]))
+            result = subprocess.run(check, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"taste.md: {limit + 1} words", result.stdout)
 
     def test_hook_checks_wording_not_link_quality(self):
         hook = runpy.run_path(str(ROOT / "hooks/claim-check.py"))
