@@ -1,0 +1,490 @@
+#!/usr/bin/env -S python3 -I
+"""Murch: find what a project already has before changing it. Run `murch` for help."""
+
+import argparse
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+from threading import Timer
+
+HOME = Path(__file__).resolve().parent
+SCRIPTS = {"guard": "scripts/guard.py", "trends": "scripts/trends.py"}
+
+OUTPUT_CAP = 4_000_000   # bytes read from one git command
+READ_CAP = 200           # changed files whose text is searched
+SHOW = 8                 # items per list in the plan
+CHANGE_CAP = 100         # changed files named in the plan
+
+MANIFESTS = {"package.json", "pyproject.toml", "setup.py", "Cargo.toml", "go.mod", "Package.swift",
+             "build.gradle", "build.gradle.kts", "pom.xml", "Gemfile", "composer.json", "deno.json", "mix.exs"}
+GUIDES = {"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "ARCHITECTURE.md", "DESIGN.md", "README.md"}
+DECISIONS = re.compile(r"(?:^|/)(?:adrs?|decisions)/[^/]+\.md$", re.I)
+SOURCE = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kts?|swift|mm?|c|cc|cpp|h|hpp|cs|php|exs?|"
+                    r"scala|sh|sql|graphql|proto|tf)$", re.I)
+TEST = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?|e2e)/|(?:^|/)test_[^/]+$|[._-](?:test|spec|e2e|cy)\.[^/]+$|"
+                  r"(?:Tests?|Spec)\.[a-z]+$")
+GENERIC = {"index", "main", "mod", "lib", "init", "page", "route", "layout", "utils", "util", "helpers",
+           "types", "client", "server", "app", "test", "tests", "spec", "service", "config", "common", "handler"}
+
+# Clues that a changed path or line needs more than an example test. Matched code is never printed.
+RISKS = {
+    "external action": (
+        re.compile(r"webhook|payment|billing|payout|refund", re.I),
+        re.compile(r"\.(?:post|put|patch|delete)\(\s*[\"'`f]|method\s*[:=]\s*[\"'](?:POST|PUT|PATCH|DELETE)|"
+                   r"http\.(?:Post|NewRequest)|(?:send|publish|dispatch)_?(?:e?mail|message|sms|event|webhook)|"
+                   r"postMessage\(|(?:charge|refund|payment_?intent|transfer)s?\.create", re.I)),
+    "retry": (
+        re.compile(r"retry|retries|backoff|idempoten", re.I),
+        re.compile(r"retry|retries|backoff|idempoten|max_?attempts|dead_?letter", re.I)),
+    "concurrency": (
+        re.compile(r"queue|worker|scheduler|mutex|semaphore|outbox|concurren", re.I),
+        re.compile(r"Promise\.(?:all|race|any|allSettled)|mutex|semaphore|advisory_(?:xact_)?lock|FOR UPDATE|"
+                   r"skip locked|asyncio\.(?:gather|create_task|TaskGroup|Lock)|\bthreading\.|ThreadPool|"
+                   r"concurrent\.futures|multiprocessing|\bgo func\b|\bsync\.(?:Once|WaitGroup|Map)|tokio::(?:spawn|select)|"
+                   r"DispatchQueue|TaskGroup\(|compare_?and_?(?:swap|set)|compareExchange|\.\$?transaction\(|"
+                   r"\bsynchronized\b|\.(?:acquire|lock)\(")),
+}
+CHECKS = {
+    "external action": (
+        "Fault check: against a local fake, fail or time out before and after the effect lands. "
+        "Expect one effect at most and a failure someone can see.",
+        "A fake tests this code's handling, not how the real provider behaves."),
+    "retry": (
+        "Replay check: deliver the same work twice and exhaust the attempts. "
+        "Expect a bound, one lasting effect and a clear final state.",
+        "Covers the failures you inject, not every order they could arrive in."),
+    "concurrency": (
+        "Race check: hold two actors at the shared read or write with a barrier, not a sleep, "
+        "and assert the invariant. Remove the protection once to see the check fail.",
+        "Passing runs do not prove there is no race."),
+    "combined states": (
+        "Model check: write the few states and the crash, duplicate and reorder steps as a small model, "
+        "or enumerate them in a test. State the invariant first.",
+        "A model covers the states and bounds you wrote down, not the code itself."),
+}
+
+
+class PlanError(Exception):
+    pass
+
+
+@lru_cache(None)
+def load(name):
+    """A script from this install, never from the project being read."""
+    return runpy.run_path(str(HOME / name))
+
+
+def scanner():
+    return load("skills/setup/scripts/scan.py")
+
+
+def git(root, *args, extra=(), stdin=b"", cap=OUTPUT_CAP):
+    """(exit code, output, cut short)."""
+    command, env = load("scripts/shared.py")["git_command"](*args, settings=extra)
+    try:
+        run = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise PlanError("Git is not installed.")
+    timer = Timer(30, run.kill)
+    timer.start()
+    try:
+        run.stdin.write(stdin)
+        run.stdin.close()
+        out = run.stdout.read(cap + 1)
+        cut = len(out) > cap
+        if cut:
+            run.kill()
+        run.stdout.close()
+        return run.wait(), out[:cap].decode("utf-8", "surrogateescape"), cut
+    finally:
+        timer.cancel()
+
+
+def repository(cwd):
+    """The checkout holding cwd, or None. A failure to read one that exists is an error."""
+    marked = next((p for p in (cwd, *cwd.parents) if os.path.lexists(p / ".git")), None)
+    if not marked:
+        return None
+    code, out, _ = git(cwd, "rev-parse", "--show-toplevel")
+    # core.worktree can point somewhere else; only accept the folder that holds .git.
+    if code or Path(out.rstrip("\n")).resolve() != marked:
+        raise PlanError(f"Git could not read the repository at {marked}. Try `git status` there.")
+    return marked
+
+
+def changes(root, base, warnings):
+    """(changed path -> state, changed lines by path, description of the comparison)."""
+    # Clean filters are programs Git would run on changed files. Switch each configured one off.
+    # The cap is low because each name goes back to Git as an argument.
+    code, names, cut = git(root, "config", "--name-only", "-z", "--get-regexp",
+                           r"^filter\..*\.(clean|smudge|process|required)$", cap=100_000)
+    if code not in (0, 1) or cut:  # 1 means none are configured
+        raise PlanError("Git filters could not all be listed, so they cannot be switched off. Nothing was compared.")
+    off = [(n, "false" if n.endswith(".required") else "") for n in set(names.split("\0")) if n]
+    if any("=" in name for name, _ in off):
+        raise PlanError("A Git filter has = in its name, so it cannot be switched off. Nothing was compared.")
+
+    head = git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")[1].strip()
+    if base is not None:
+        if not head:
+            raise PlanError("This repository has no commits, so there is nothing to compare with --base.")
+        code, commit, _ = git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}")
+        if code:
+            raise PlanError(f"Base {base!r} is not a commit here. Fetch it or choose another; nothing was compared.")
+        code, start, _ = git(root, "merge-base", commit.strip(), "HEAD")
+        if code:
+            raise PlanError(f"Base {base!r} shares no history with HEAD here. A shallow clone can cause this.")
+        start, since = start.strip(), f"since the branch left {base}, plus uncommitted work"
+    elif head:
+        start, since = head, "uncommitted"
+    else:
+        start = git(root, "hash-object", "-t", "tree", "--stdin")[1].strip()  # the empty tree
+        since = "in a repository with no commits yet"
+
+    diff = ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
+            "--ignore-submodules=dirty", "--submodule=short")
+    found = {}
+    # The second pass keeps staged changes the working tree has since undone.
+    for args in ((start,), ("--cached", start)):
+        code, out, cut = git(root, *diff, "--name-status", "-z", *args, "--", extra=off)
+        if code and not cut:
+            raise PlanError("Git could not compare the changes.")
+        if cut:
+            warnings.append("The list of changes was cut short. Narrow the change or the base.")
+        parts = out.split("\0")
+        for state, path in zip(parts[::2], parts[1::2]):
+            found.setdefault(path, {"A": "added", "D": "deleted"}.get(state[:1], "modified"))
+    code, out, cut = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    if code or cut:
+        warnings.append("Not all untracked files could be listed.")
+    skipped = 0
+    for path in out.split("\0")[:-1]:
+        if relevant(path):
+            found[path] = "untracked"
+        else:
+            skipped += 1
+    if skipped:
+        warnings.append(f"{skipped} untracked files that are not source, manifests or guides were left out.")
+
+    readable = [p for p in sorted(found) if SOURCE.search(p) and not TEST.search(p)]
+    is_secret = load("scripts/shared.py")["SECRET"].search
+    secret = sum(bool(is_secret(p)) for p in readable)
+    readable = [p for p in readable if not is_secret(p)]
+    if secret:
+        warnings.append(f"{secret} changed files with secret-like names were not read.")
+    if len(readable) > READ_CAP:
+        warnings.append(f"Only {READ_CAP} of {len(readable)} changed source files were searched for risks.")
+    readable = readable[:READ_CAP]
+    lines = {}
+    tracked = [p for p in readable if found[p] != "untracked"]
+    for args in ((start,), ("--cached", start)) if tracked else ():
+        code, out, cut = git(root, *diff, "-U0", "--src-prefix=a/", "--dst-prefix=b/", *args, "--", *tracked, extra=off)
+        if code or cut:
+            warnings.append("The diff was cut short, so the risk search is incomplete.")
+        for chunk in re.split(r"^diff --git ", out, flags=re.M)[1:]:
+            title = chunk.split("\n", 1)[0]          # a/<path> b/<path>, the same path twice
+            path = title[2:2 + (len(title) - 5) // 2]
+            if path in found and path not in lines:
+                lines[path] = patch_lines(chunk)
+    for path in readable:
+        if found[path] == "untracked" and (root / path).is_file() and not (root / path).is_symlink():
+            try:
+                with (root / path).open("rb") as src:
+                    data = src.read(256_001)
+            except OSError:
+                data = b""
+                warnings.append("An untracked file could not be read.")
+            if len(data) > 256_000:
+                warnings.append("Only the first 256 KB of a large untracked file was searched.")
+            lines[path] = list(enumerate(data[:256_000].decode("utf-8", "replace").split("\n"), 1))
+    return found, lines, since
+
+
+def patch_lines(chunk):
+    result, number = [], None
+    for line in chunk.split("\n"):
+        hunk = re.match(r"@@ -\S+ \+(\d+)", line)
+        if hunk:
+            number = int(hunk[1])
+        elif number is not None and line[:1] == "-":
+            result.append((f"{number} (removed after this line)", line[1:]))
+        elif number is not None and line[:1] == "+":
+            result.append((number, line[1:]))
+            number += 1
+    return result
+
+
+def relevant(path):
+    parts = Path(path).parts
+    return (not scanner()["SKIP_DIRS"].intersection(parts)
+            and bool(SOURCE.search(path) or parts[-1] in MANIFESTS | GUIDES))
+
+
+def folders(path):
+    """The path's folders, nearest first, ending with "." for the root."""
+    return [p.as_posix() for p in Path(path).parents]
+
+
+def nearest(path, files):
+    """The closest folder with a package manifest."""
+    return next((d for d in folders(path) if any((d + "/" + m if d != "." else m) in files for m in MANIFESTS)), ".")
+
+
+def distance(a, b):
+    """How far apart two files live, in folders."""
+    a, b = Path(a).parent.parts, Path(b).parent.parts
+    shared = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    return len(a) + len(b) - 2 * shared
+
+
+def proximity(paths):
+    """distance() from a file to the closest of these paths, without comparing every pair."""
+    below = {}  # folder -> steps down to the closest path's folder
+    for folder in {Path(p).parent for p in paths}:
+        for steps, at in enumerate((folder, *folder.parents)):
+            below[at] = min(steps, below.get(at, steps))
+
+    @lru_cache(None)
+    def closest(folder):
+        return min(steps + below[at] for steps, at in enumerate((folder, *folder.parents)) if at in below)
+    return lambda path: closest(Path(path).parent)
+
+
+@lru_cache(None)
+def words(path):
+    stem = Path(path).name.split(".")[0]
+    parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", stem)
+    return {p.lower() for p in parts if len(p) > 3} - GENERIC
+
+
+@lru_cache(None)
+def subject(path):
+    """What a file is about: its name without test markers, or its folder when the name is generic."""
+    stem = Path(path).name.split(".")[0]
+    stem = re.sub(r"^test_|[_-](?:test|spec)$|(?<=[a-z0-9])(?:Tests?|Spec)$", "", stem).strip("_").lower()
+    return stem if stem not in GENERIC else f"{Path(path).parent.name.lower()}/{stem}"
+
+
+def find_tests(path, tests):
+    about = subject(path)
+    names = {about, about.split("/")[0]}
+    named = [t for t in tests if subject(t) in names]
+    return sorted(named, key=lambda t: (distance(path, t), t))[:3]
+
+
+def find_risks(paths, lines, scan):
+    risks = []
+    for name, (in_path, in_line) in RISKS.items():
+        evidence = []
+        for path in paths:
+            hit = next((n for n, text in lines.get(path, ())
+                        if in_line.search(text) and not text.lstrip().startswith(("#", "//", "*", "/*", "--"))), None)
+            if hit:
+                evidence.append(f"{path}:{hit}")
+            elif in_path.search(path):
+                evidence.append(f"{path} (by name)")
+        if evidence:
+            check, boundary = CHECKS[name]
+            risks.append({"kind": name, "evidence": evidence[:SHOW], "evidence_total": len(evidence),
+                          "check": check, "boundary": boundary})
+    if len(risks) > 1:
+        check, boundary = CHECKS["combined states"]
+        if scan["formal_models"]:
+            check = "Extend the existing model if it covers this path. " + check
+        risks.append({"kind": "combined states", "evidence": [r["kind"] for r in risks],
+                      "evidence_total": len(risks), "check": check, "boundary": boundary})
+    return risks
+
+
+def make_plan(cwd, base=None):
+    warnings = []
+    root = repository(cwd)
+    if root:
+        found, lines, since = changes(root, base, warnings)
+        code, out, cut = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+        files = {p for p in out.split("\0")[:-1] if found.get(p) != "deleted"}
+        if code or cut:
+            warnings.append("The file list was cut short. Nearby code and tests may be missing.")
+    else:
+        if base is not None:
+            raise PlanError("This folder is not a Git repository, so --base has nothing to compare.")
+        root, found, lines, since = cwd, {}, {}, None
+        listed, cut = scanner()["walk"](root)
+        files = set(listed)
+        warnings.append("Not a Git repository, so changes are unknown. This covers the folder only.")
+        if cut:
+            warnings.append("The file search stopped at its limit.")
+
+    here = cwd.relative_to(root).as_posix()
+    if found:
+        # Most changed source first, then the deeper package.
+        weight = {}
+        for path in found:
+            package = nearest(path, files)
+            weight[package] = weight.get(package, 0) + (100 if SOURCE.search(path) else 1)
+        packages = sorted(weight, key=lambda p: (-weight[p], p == ".", -p.count("/"), p))
+    else:
+        packages = [nearest(here + "/x", files)]
+        if since:
+            warnings.append("No changes found." if base else
+                            "No uncommitted changes. Pass --base REF to include this branch's commits.")
+    if len(packages) > SHOW:
+        warnings.append(f"Only the {SHOW} most affected of {len(packages)} packages are covered.")
+    packages = packages[:SHOW]
+    scan = scanner()["scan"](root, focus=packages, files=sorted(files))
+    warnings += scan["warnings"]
+
+    near = proximity(found or [here + "/x"])
+
+    # Guides on the way from the change to the root, nearest first, then the project-wide ones.
+    ancestors = {d for p in (found or [here + "/x"]) for d in folders(p)}
+    guides = [p for p in files if Path(p).name in GUIDES and Path(p).parent.as_posix() in ancestors]
+    guides = sorted(guides, key=lambda p: (Path(p).name == "README.md", -p.count("/"), near(p), p))
+    guides += [p for p in scan["project_files"] if p.endswith((".md", ".cursorrules")) and p not in guides]
+    guides += sorted({Path(p).parent.as_posix() + "/" for p in files if DECISIONS.search(p)})
+
+    if len(guides) > SHOW:
+        warnings.append(f"Only {SHOW} of {len(guides)} guides are listed. Look for others near each change.")
+        project_wide = [p for p in guides if p in ("AGENTS.md", "CLAUDE.md", ".murch/checks.md")]
+        others = [p for p in guides if p not in project_wide]
+        guides = others[:SHOW - len(project_wide)] + project_wide
+
+    code = [p for p in files if SOURCE.search(p)]
+    tests = {p for p in code if TEST.search(p)}
+    order = {p: i for i, p in enumerate(packages)}
+    changed_code = sorted((p for p in found if SOURCE.search(p) and not TEST.search(p)),
+                          key=lambda p: (order.get(nearest(p, files), SHOW), p))
+    per_file = []
+    for path in changed_code[:SHOW]:
+        about = words(path)
+        similar = [p for p in code if p not in found and p not in tests and about & words(p)]
+        similar.sort(key=lambda p: (nearest(p, files) != nearest(path, files), -len(about & words(p)), distance(path, p), p))
+        per_file.append({"path": path, "similar_code": similar[:3], "tests": find_tests(path, tests)})
+    if len(changed_code) > SHOW:
+        warnings.append(f"Similar code and tests are shown for {SHOW} of {len(changed_code)} changed source files.")
+    nearby = sorted(tests, key=lambda t: (nearest(t, files) not in packages, near(t), t))[:SHOW]
+
+    manager = scan["package_managers"][0] if len(scan["package_managers"]) == 1 else None
+    checks = []
+    for package in dict.fromkeys([*packages, "."]):
+        def at(name):
+            return name if package == "." else f"{package}/{name}"
+        scripts = scan["candidate_script_names"].get(at("package.json"), [])
+        targets = {n: scan["candidate_targets"][at(n)] for n in scanner()["TARGET_FILES"] if at(n) in scan["candidate_targets"]}
+        tools = sorted({t for n in scanner()["TOOL_MANIFESTS"] for t in scan["test_tools_mentioned"].get(at(n), [])})
+        if scripts or targets or tools:
+            checks.append({"directory": package, "scripts": scripts, "run_with": f"{manager} run" if manager and scripts else None,
+                           "targets": targets, "tools_mentioned": tools})
+    shown = sorted(found, key=lambda p: (order.get(nearest(p, files), SHOW), p))[:CHANGE_CAP]
+    if len(found) > CHANGE_CAP:
+        warnings.append(f"Only {CHANGE_CAP} of {len(found)} changed files are listed.")
+    owners = [p for p in scan["ci_and_review"] if p.endswith("CODEOWNERS")]
+    configs = sorted(scan["test_and_trace_configs"], key=lambda p: (nearest(p, files) not in packages, near(p), p))
+    return {
+        "root": str(root),
+        "compared": since,
+        "changed_total": len(found),
+        "changed": [{"path": p, "state": found[p]} for p in shown],
+        "affected_packages": packages if found else [],
+        "read_first": guides,
+        "ownership": owners,
+        "changed_code": per_file,
+        "nearby_tests": nearby,
+        "checks": checks,
+        "ci_and_review": [p for p in scan["ci_and_review"] if p not in owners][:SHOW],
+        "test_and_trace_configs": configs[:SHOW],
+        "formal_models": sorted(scan["formal_models"], key=lambda p: (near(p), p))[:SHOW],
+        "risks": find_risks(changed_code, lines, scan),
+        "limits": [*dict.fromkeys(warnings),
+                   "Names and paths are clues. Nothing was run, and no listed check is confirmed to work or to gate a merge."],
+    }
+
+
+def show(plan):
+    def section(title, rows):
+        if rows:
+            print(f"\n{title}")
+            for row in rows:
+                # A file name can hold terminal codes or line breaks.
+                print("  " + "".join(c if c.isprintable() else "?" for c in row)[:400])
+
+    total = plan["changed_total"]
+    summary = f"{total} changed file{'' if total == 1 else 's'} ({plan['compared']})" if total else "no changes to compare"
+    print("".join(c if c.isprintable() else "?" for c in f"Plan for {Path(plan['root']).name}: {summary}"))
+    listed = [f"{c['state']:<9} {c['path']}" for c in plan["changed"][:SHOW]]
+    section("Changed", listed + ([f"and {total - SHOW} more"] if total > SHOW else []))
+    if plan["affected_packages"] not in ([], ["."]):
+        section("Affected packages, most changed first", plan["affected_packages"])
+    section("Read first", plan["read_first"])
+    section("Ownership", plan["ownership"])
+    section("Reuse: similar names to read before adding code",
+            [f"{f['path']}: {', '.join(f['similar_code'])}" for f in plan["changed_code"] if f["similar_code"]])
+    section("Tests by name", [f"{f['path']}: {', '.join(f['tests']) or 'none found'}" for f in plan["changed_code"]])
+    if not plan["changed_code"] or any(not f["tests"] for f in plan["changed_code"]):
+        section("Nearby tests to follow", plan["nearby_tests"][:4])
+    rows = []
+    for check in plan["checks"]:
+        parts = []
+        if check["scripts"]:
+            parts.append(f"{check['run_with'] or 'package.json scripts'}: {', '.join(check['scripts'])}")
+        parts += [f"{name}: {', '.join(found)}" for name, found in check["targets"].items()]
+        if check["tools_mentioned"]:
+            parts.append(f"tools mentioned: {', '.join(check['tools_mentioned'])}")
+        rows.append(f"in {check['directory']}  " + "; ".join(parts))
+    section("Local checks, read the definition before running", rows)
+    section("CI and review", plan["ci_and_review"])
+    section("Test and trace setup", plan["test_and_trace_configs"])
+    section("Existing formal models", plan["formal_models"])
+    for risk in plan["risks"]:
+        more = risk["evidence_total"] - 3
+        section(f"Risk clue: {risk['kind']}", [
+            ", ".join(risk["evidence"][:3]) + (f" and {more} more" if more > 0 else ""), risk["check"], f"Limit: {risk['boundary']}"])
+    section("Limits", plan["limits"])
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] in SCRIPTS:
+        script = HOME / SCRIPTS[args[0]]
+        if not script.is_file():
+            print(f"murch {args[0]} is missing from this install: {script}", file=sys.stderr)
+            return 2
+        os.execv(sys.executable, [sys.executable, "-I", str(script), *args[1:]])
+
+    parser = argparse.ArgumentParser(
+        prog="murch", description="Find what a project already has before changing it. No configuration needed.",
+        epilog="Commands work on the current folder. Use `murch <command> --help` for flags.")
+    commands = parser.add_subparsers(dest="command", metavar="command")
+    plan = commands.add_parser(
+        "plan", help="what to read, reuse and check for the current change; read-only",
+        description="Read the project around the current folder and its Git changes. Lists guides, owners, similar code, "
+                    "tests, checks and focused checks for risky paths. Never runs project code, uses the network or prints file contents.")
+    plan.add_argument("--base", metavar="REF", help="include this branch's commits since it left REF, such as main")
+    plan.add_argument("--json", action="store_true", help="print the plan as JSON")
+    commands.add_parser("guard", help="passes its flags to scripts/guard.py; see `murch guard --help`")
+    commands.add_parser("trends", help="passes its flags to scripts/trends.py; see `murch trends --help`")
+    options = parser.parse_args(args)
+    if not options.command:
+        parser.print_help()
+        return 0
+    try:
+        result = make_plan(Path.cwd().resolve(), options.base)
+    except PlanError as error:
+        print(json.dumps({"error": str(error)}) if options.json else f"murch plan: {error}",
+              file=sys.stdout if options.json else sys.stderr)
+        return 2
+    if options.json:
+        print(json.dumps(result, indent=2))
+    else:
+        show(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

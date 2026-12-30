@@ -18,6 +18,51 @@ If you want to agree on which checks run locally, [set preferences](setup.md) an
 
 **Delivery.** Give the reviewer the working preview, exactly what was tested and what remains unknown. Keep one work item for the outcome. A local pass leaves the production result open.
 
+## Plan, reuse, verify
+
+Three optional commands help with larger changes. They read local files and Git history, never run project code and need no configuration. Claude runs its own copy from the plugin. `./install.sh --agent` also puts `murch` in `~/.local/bin` for you to [run yourself](setup.md#codex-and-other-agents).
+
+Say an invoice needs a price, and a first draft adds `src/invoices/format-price.js`. From the project, `murch plan` includes these lines.
+
+```text
+Reuse: similar names to read before adding code
+  src/invoices/format-price.js: src/orders/format-price.js
+
+Tests by name
+  src/invoices/format-price.js: tests/format-price.test.js
+
+Local checks, read the definition before running
+  in .  package.json scripts: test
+```
+
+Read the existing file, import its `formatPrice` and delete the draft. Then read the project’s `test` script and run it with `npm test`. `murch guard` would have flagged the draft.
+
+```text
+src/invoices/format-price.js:1-12 repeats src/orders/format-price.js:1-12
+```
+
+`plan` matches names and paths, so its suggestions are clues. Add `--base main` once work is committed.
+
+### Guard
+
+`murch guard` compares the files on disk, including untracked ones, with `HEAD`. `murch guard --base main` compares them with the merge base of `main` and `HEAD`, which includes the branch’s commits. It cannot check a staged edit that you have since undone on disk.
+
+It finds added blocks of 10 consecutive meaningful lines that match other code exactly apart from indentation. A block needs at least 8 distinct lines and 200 characters, not counting indentation. Blank lines, comments, imports and bare brackets don’t count. Renamed variables and near copies pass. Tests, fixtures, migrations, vendored and generated code are skipped, along with ignored files, symlinks and secret-like names. If the project already has a duplicate-code tool, use that.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | No new exact copies in the files it checked |
+| 1 | New copies found |
+| 2 | Invalid or incomplete run, so nothing was ruled out |
+
+In CI, run a reviewed Murch version pinned outside the pull request’s checkout, and fetch full history for `--base`. A copy inside the pull request could be edited by it.
+
+### Trends
+
+`murch trends` compares fixes, reverts and files corrected repeatedly over the last seven completed UTC days with the seven before. Use `--days 30` for longer periods. It recognizes fixes and reverts by how commit subjects start, and small samples get no direction.
+
+It reads only local Git history, which cannot measure how often you had to step in or why a number changed. Use trends as leads.
+
 ## The Boy Scout Rule
 
 Leave the code better than you found it. When implementing a change, investigate failures you encounter and fix their cause, even if they predate your work. Keep independent repairs easy to review. Respect explicit limits and other sessions’ edits. Run the original check again without weakening it. If you cannot fix it, explain what actually blocks you and what remains red. When the same mistake comes back, prefer a failing check, a type or a single place over another written rule.

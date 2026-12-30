@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.20.0
+
+- Codex and other agents that read `~/.agents/skills` can use the same 15 guides through one `murch` skill. `./install.sh --agent` links it and the `murch` command from a clone you trust. `--remove-agent` removes only those links. The session brief and hooks still load automatically only in the Claude Code plugin.
+- `murch plan` lists ownership files, similar code, tests, checks and risk clues for a change without running project code.
+- `murch guard` finds exact copies a change adds, in the working tree or since the merge base with `--base`. An incomplete run exits 2 and never counts as clean.
+- `murch trends` compares fixes, reverts and repeat corrections between two periods. It reads only local Git history, which cannot measure how often a person had to step in.
+- Substantial changes start with the plan and end with a duplicate check. Code reviews can use both. The project’s own duplicate tool comes first.
+- The setup scanner also lists Makefile and justfile targets, test tools and formal models. The reliability guide covers bugs caused by the order of events.
+- The README now gives the actual count of 15 skills.
+
 ## 0.19.0
 
 - Substantial changes start with the project’s own feature list, ownership rules and duplicate-code checks. The setup scanner lists likely ones without running them, and says when a long script list was shortened.

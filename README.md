@@ -26,7 +26,7 @@ That only works if I can trust what comes back. Interfaces that feel considered 
 You don’t learn commands. You install it and keep working.
 
 <p align="center">
-  <b>1,200+</b> PRs in November &nbsp;·&nbsp; <b>170-word</b> always-on brief &nbsp;·&nbsp; <b>5</b> reviewers &nbsp;·&nbsp; <b>16</b> skills &nbsp;·&nbsp; <b>0</b> commands to learn
+  <b>1,200+</b> PRs in November &nbsp;·&nbsp; <b>170-word</b> always-on brief &nbsp;·&nbsp; <b>5</b> reviewers &nbsp;·&nbsp; <b>15</b> skills &nbsp;·&nbsp; <b>0</b> commands to learn
 </p>
 
 ## Install
@@ -38,13 +38,15 @@ claude plugin install murch@murch
 
 Restart Claude Code and ask for a change the way you always do. [Setup is optional](docs/setup.md).
 
+For Codex and other agents that read `~/.agents/skills`, clone this repository, read it and run `./install.sh --agent`. They get the same 15 guides through one `murch` skill. The automatic session brief and hooks need the Claude Code plugin. [Install, update and remove](docs/setup.md#codex-and-other-agents).
+
 ## A day with Murch
 
 ![You ask in plain words. Murch fits the change into what exists, builds it, gets it reviewed by the team, proves it as the customer and says whether the session is safe to close. Overnight it learns from your corrections, so tomorrow's sessions already know.](docs/assets/loop.svg)
 
 **You ask the way you’d ask a colleague.** *“Make checkout feel like the rest of the app.”* No spec template, no slash command. Every session starts from a [170-word brief](taste.md). Everything else loads only when the work needs it, so a typo stays a typo and a new customer journey gets the full treatment.
 
-**It fits the change in before it builds.** Does the app already have a payment sheet, a permission rule, a word for this? Reuse it. A second way to do the same thing is how products start to feel like a pile of features. When it’s a design question it looks at real screens from teams that solved it well, not adjectives.
+**It fits the change in before it builds.** Does the app already have a payment sheet, a permission rule, a word for this? Reuse it. On a substantial change, [`murch plan`](docs/workflow.md#plan-reuse-verify) lists likely owners, similar code and tests. A second way to do the same thing is how products start to feel like a pile of features. When it’s a design question it looks at real screens from teams that solved it well, not adjectives.
 
 **It leaves the code better than it found it.** Hit a red test that was already red? Fix the cause and rerun the same check. Never weaken a test to get green. “That failure was pre-existing” is not an answer.
 
@@ -90,7 +92,7 @@ I started with a feeling: a long, specific list makes agents follow the list eve
 | Finding | Source | What Murch does |
 | --- | --- | --- |
 | Rules that constrain help coding agents. Prescriptive guidance doesn’t. Random rules matched curated ones. | Zhang et al., [*Guardrails Beat Guidance*](https://arxiv.org/abs/2604.11088), 2026. 5,000+ Claude Code runs | The always-on brief is 170 words and mostly says what not to do. The rest loads on demand. |
-| A similar skill installed alongside takes one run in five away from the right one. | Yan et al., [*One Skill Too Many*](https://arxiv.org/abs/2610.11647), 2026 | 16 skills, one job each, no overlap. Release, handoff and overnight work run only when you call them. |
+| A similar skill installed alongside takes one run in five away from the right one. | Yan et al., [*One Skill Too Many*](https://arxiv.org/abs/2610.11647), 2026 | 15 skills, one job each, no overlap. Release, handoff and overnight work run only when you call them. |
 | Models apply a remembered preference where it fits *and* hold it back where it doesn’t in only 3.6–18.3% of cases. | Lu et al., [*PairPref*](https://arxiv.org/abs/2609.34526), 2026 | Every taste value names where it flips. |
 | Agents succeed markedly less often when they build on their own earlier work, and keeping the old conversation doesn’t close the gap. | Li et al., [*From Tasks to Projects*](https://arxiv.org/abs/2612.21569), 2026 | Handoffs write decisions and evidence down. The next session starts from those, not from a transcript. |
 | Experienced developers took 19% longer with AI and still believed it made them 20% faster. | Becker et al., [METR](https://metr.org/blog/2025-07-10-early-2025-ai-experienced-os-dev-study/), 2025 | Murch doesn’t trust the feeling of done. It proves the change as the customer and says where. |
