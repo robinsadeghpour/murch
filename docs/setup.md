@@ -21,7 +21,42 @@ claude plugin marketplace add robinsadeghpour/murch
 claude plugin install murch@murch
 ```
 
-Restart Claude Code normally. Claude Code lists it as `murch@murch`. Before 0.18 it was called `flow@claude-workflow`: uninstall that first. Use a single installation method. If you already have this marketplace, update it and the installed plugin instead.
+Restart Claude Code normally. Claude Code lists it as `murch@murch`. Before 0.18 it was called `flow@claude-workflow`: uninstall that first. Use a single installation method in Claude Code.
+
+To update, run these and restart Claude Code.
+
+```sh
+claude plugin marketplace update murch
+claude plugin update murch@murch
+```
+
+## Codex and other agents
+
+Agents that read `~/.agents/skills` can use Murch from a clone. Read the code first, and keep the clone somewhere permanent because the install links to it.
+
+```sh
+git clone https://github.com/robinsadeghpour/murch "$HOME/murch"
+cd "$HOME/murch"
+./install.sh --agent
+```
+
+This adds two links, the `murch` skill in `~/.agents/skills` and the `murch` command in `~/.local/bin`. If something else already has either name, it stops without changing anything. Start a new agent session afterwards.
+
+The `murch` command needs Git, Python 3.9 or later and an `env` that supports `-S`, as on macOS and recent Linux. If `env` lacks it, run `python3 -I "$HOME/murch/murch" plan`, using the path of the clone you trust. To type `murch` on its own, `~/.local/bin` must be on your `PATH`. The installer tells you if it isn’t.
+
+| | Claude Code plugin | Agent skill |
+| --- | --- | --- |
+| Guides | 15 separate skills | The same 15, opened from one `murch` skill |
+| Session brief | Loaded at every start | Read when the agent uses the skill |
+| Message check hook | Included | None |
+| Reviewers | Subagents | Subagents if the host has them and you allow it, otherwise a self-review |
+| Handoff launch and nightly learning | Available on request | Need Claude Code |
+
+The agent decides when to load the skill, so name Murch in your request when you want it. Without skill support, ask your agent to read `portable/SKILL.md` in the clone. The guides are instructions and cannot guarantee a result.
+
+**Update.** In the clone, run `git fetch`, review `git diff HEAD...@{u}`, then run `git pull --ff-only`. The links use the new version immediately.
+
+**Remove.** Run `./install.sh --remove-agent` before you move or delete the clone. It removes only the links that `--agent` made from that clone.
 
 ## Optional project preferences
 
@@ -67,7 +102,7 @@ None of these setup steps is needed for the plugin.
 
 | Tool | What changes |
 | --- | --- |
-| [Short command names](../install.sh) | Links skills and agents into detected local Claude profiles. Can replace existing symlinks. Does not install plugin hooks. Remove only links pointing at this checkout to undo. |
+| [Short command names](../install.sh) | `./install.sh` without a flag. Links skills and agents into detected local Claude profiles. Can replace existing symlinks. Does not install plugin hooks. Remove only links pointing at this checkout to undo. |
 | [Artifact mirror](../hooks/artifact-mirror.py) | A manually configured PostToolUse hook makes local copies under `~/artifacts/` with a shared index. Other profiles on the machine may see the copies. Remove the hook from your settings to stop mirroring. Existing copies remain. |
 | [Handoff](../skills/handoff-to-new-session/SKILL.md) | The helper starts a separate background Claude session using the current profile unless an account is specified. It requires a trusted checkout. It can read optional Maxwell profile names. |
 | [Nightly learning](../skills/learn-from-corrections/SKILL.md) | Separate macOS automation. Reads conversations across local accounts and sends material to Claude for classification. Masking is best effort. It writes a local history, can start sessions and can send Slack summaries. Its unattended classification runs with permission prompts bypassed. Review the [runner](../skills/learn-from-corrections/scripts/nightly.sh) before considering it. |

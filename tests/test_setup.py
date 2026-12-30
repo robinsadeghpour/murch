@@ -69,6 +69,22 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("do-not-log", json.dumps(data))
         self.assertFalse(marker.exists())
 
+    def test_targets_tools_and_models_are_named_without_contents(self):
+        self.write("Makefile", "VERSION := 1\ntest: deps\n\tdo-not-log\ndeploy:\n\tpush\ncheck-all fast:\n")
+        self.write("lib/core/pyproject.toml", "[tool.pytest]\nname='do-not-log'\ndev=['hypothesis>=6']")
+        self.write("docs/models/order.tla", "do-not-log")
+        self.write("node_modules/x/other.tla")
+        self.write("lib/linked/keep")
+        (self.root / "lib/link").symlink_to(self.root / "lib/core", target_is_directory=True)
+        data = scan(self.root)
+        self.assertEqual(data["candidate_targets"], {"Makefile": ["check-all", "test"]})
+        self.assertEqual(data["formal_models"], ["docs/models/order.tla"])
+        self.assertEqual(data["test_tools_mentioned"], {})  # not a folder the scan visits by itself
+        data = scan(self.root, focus=["lib/core", "lib/link", "../project"], files=["gone.tla"])
+        self.assertEqual(data["test_tools_mentioned"], {"lib/core/pyproject.toml": ["hypothesis", "pytest"]})
+        self.assertEqual(data["formal_models"], [])
+        self.assertNotIn("do-not-log", json.dumps(data))
+
     def test_a_shortened_script_list_says_so(self):
         self.write("package.json", json.dumps({"scripts": {f"test:{n}": "true" for n in range(33)}}))
         data = scan(self.root)
